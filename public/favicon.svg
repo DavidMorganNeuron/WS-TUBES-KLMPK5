@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0f5132"/>
-  <path d="M32 10 L54 54 H10 Z" fill="#f0dfc8"/>
-  <path d="M32 22 L44 46 H20 Z" fill="#b74a1c"/>
-  <circle cx="32" cy="50" r="3" fill="#0b2921"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 920" role="img" aria-labelledby="wf-title">
+  <title id="wf-title">Wayfinder</title>
+  <path fill="#468A35" d="M133.2 357.9 A326.8 326.8 0 0 1 786.9 357.9 C786.9 522.6 552.1 792.7 487.6 875.4 A35.0 35.0 0 0 1 432.5 875.4 C368.0 792.7 133.2 522.6 133.2 357.9Z"/>
+  <circle fill="#FFFFFF" cx="460.3" cy="357.1" r="236.0"/>
+  <path fill="#468A35" d="M229.6 471.7L367.7 287.9 A30.0 30.0 0 0 1 415.6 287.9L500.0 399.8L535.0 358.7 A30.0 30.0 0 0 1 581.3 359.5L684.5 489.1L660.6 522.1L558.0 393.4L499.2 463.9L391.5 321.7L250.5 509.7Z"/>
+  <circle fill="#B0412B" cx="521.0" cy="242.5" r="50.4"/>
 </svg>

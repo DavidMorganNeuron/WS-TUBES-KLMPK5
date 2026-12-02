@@ -11,8 +11,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     @include('partials.seo', ['seo' => $seo ?? app(\App\Services\Seo\SeoDataFactory::class)->default()])
-    <link rel="icon" type="image/svg+xml" href="{{ asset('favicon.svg') }}">
-    <link rel="alternate icon" href="{{ asset('favicon.ico') }}">
+    @include('partials.favicon')
     <script>
         (() => {
             const root = document.documentElement;
@@ -46,7 +45,7 @@
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex min-h-20 flex-wrap items-center justify-center gap-x-4 gap-y-3 py-3 xl:flex-nowrap">
             <!-- Logo -->
             <a href="{{ route('home') }}" class="order-1 flex min-w-0 items-center gap-2 text-brand-primary font-serif font-bold text-base sm:text-xl">
-                <svg class="w-8 h-8 flex-shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 22h20L12 2zm0 4.5l6.5 13.5h-13L12 6.5z"/></svg>
+                <img src="{{ asset('favicon.svg') }}" class="w-8 h-8 flex-shrink-0 object-contain" alt="" aria-hidden="true">
                 <span class="hidden sm:inline truncate">WayFinder</span>
                 <span class="sm:hidden truncate">WayFinder</span>
             </a>
@@ -130,7 +129,7 @@
             <!-- Kolom 1 -->
             <div>
                 <div class="flex items-center gap-2 font-serif font-bold text-xl mb-4 text-[#f0dfc8]">
-                    <svg class="w-8 h-8" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 22h20L12 2zm0 4.5l6.5 13.5h-13L12 6.5z"/></svg>
+                    <img src="{{ asset('favicon.svg') }}" class="w-8 h-8 flex-shrink-0 object-contain" alt="" aria-hidden="true">
                     WayFinder
                 </div>
                 <p class="text-sm text-gray-400 leading-relaxed">
