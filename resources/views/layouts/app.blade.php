@@ -43,7 +43,7 @@
 
     <!-- NAVBAR -->
     <header class="bg-white border-b border-gray-200 sticky top-0 z-[100] isolate">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex min-h-20 flex-wrap items-center gap-x-4 gap-y-3 py-3 xl:flex-nowrap">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex min-h-20 flex-wrap items-center justify-center gap-x-4 gap-y-3 py-3 xl:flex-nowrap">
             <!-- Logo -->
             <a href="{{ route('home') }}" class="order-1 flex min-w-0 items-center gap-2 text-brand-primary font-serif font-bold text-base sm:text-xl">
                 <svg class="w-8 h-8 flex-shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 22h20L12 2zm0 4.5l6.5 13.5h-13L12 6.5z"/></svg>
@@ -55,7 +55,7 @@
                 id="destination-search-form"
                 action="{{ route('destinations') }}"
                 method="GET"
-                class="relative z-[100] order-3 flex w-full max-w-md flex-1 items-center gap-2 rounded-full border border-transparent bg-white px-4 py-2 shadow-sm focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-emerald-900 xl:order-2"
+                class="relative z-[100] order-3 flex w-full max-w-md flex-1 items-center gap-2 rounded-full border border-transparent bg-white px-4 py-2 shadow-sm focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-emerald-900 xl:order-2 xl:w-[30rem] xl:max-w-none xl:flex-none"
                 data-live-suggest data-suggest-url="{{ route('destinations.suggest') }}"
                 @if ($isDestinationIndex)
                     data-live-destinations data-live-url="{{ route('destinations.live') }}"
@@ -126,7 +126,7 @@
 
     <!-- FOOTER -->
     <footer class="bg-brand-dark text-white pt-16 pb-8 mt-auto">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-4 gap-12 border-b border-gray-700 pb-12">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-3 gap-12 border-b border-gray-700 pb-12">
             <!-- Kolom 1 -->
             <div>
                 <div class="flex items-center gap-2 font-serif font-bold text-xl mb-4 text-[#f0dfc8]">
@@ -134,7 +134,7 @@
                     WayFinder
                 </div>
                 <p class="text-sm text-gray-400 leading-relaxed">
-                    Jelajahi warisan Batak, ekosistem hutan hujan, dan lanskap vulkanik Sumatera Utara melalui wisata yang bertanggung jawab.
+                    Jelajahi warisan budaya, ekosistem hutan hujan, dan dataran vulkanik Sumatera Utara melalui website WayFinder.
                 </p>
             </div>
             <!-- Kolom 2 -->
@@ -153,20 +153,9 @@
             <div>
                 <h4 class="font-bold mb-4 uppercase tracking-wider text-sm text-gray-300">Panduan Wisata</h4>
                 <ul class="space-y-2 text-sm text-gray-400">
-                    <li><a href="{{ route('destinations', ['provinsi' => 'Sumatera Utara']) }}" class="hover:text-white">Panduan Destinasi Sumatera Utara</a></li>
-                    <li><a href="{{ route('destinations', ['jenis' => 'Alam']) }}" class="hover:text-white">Ekowisata Bertanggung Jawab</a></li>
+                    <li><a href="{{ route('home') }}" class="hover:text-white">Beranda</a></li>
+                    <li><a href="{{ route('destinations', ['provinsi' => 'Sumatera Utara']) }}" class="hover:text-white">Destinasi Wisata</a></li>
                     <li><a href="{{ route('map') }}" class="hover:text-white">Peta Interaktif</a></li>
-                    <li><a href="{{ route('home') }}" class="hover:text-white">Beranda WayFinder</a></li>
-                </ul>
-            </div>
-            <!-- Kolom 4 -->
-            <div>
-                <h4 class="font-bold mb-4 uppercase tracking-wider text-sm text-gray-300">Darurat dan Bantuan</h4>
-                <ul class="space-y-2 text-sm text-gray-400">
-                    <li><a href="tel:112" class="text-orange-400 hover:text-orange-300 underline underline-offset-4">Nomor Darurat Nasional (112)</a></li>
-                    <li><a href="https://basarnas.go.id/" target="_blank" rel="noopener" class="hover:text-white">Basarnas (Pencarian dan Pertolongan)</a></li>
-                    <li>Pos Jaga Gunung Leuser</li>
-                    <li><a href="{{ route('destinations') }}" class="hover:text-white">Informasi Wisata Medan</a></li>
                 </ul>
             </div>
         </div>

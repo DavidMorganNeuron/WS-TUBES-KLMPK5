@@ -342,11 +342,9 @@ const initLiveDestinations = () => {
             const isMatch = element.dataset.jenis === jenis;
 
             if (isMatch) {
-                element.className = jenis === ''
-                    ? 'text-xs font-bold px-3 py-1.5 rounded-full transition bg-brand-dark text-white'
-                    : 'text-xs font-bold px-3 py-1.5 rounded-full transition bg-brand-primary text-white';
+                element.className = 'shrink-0 rounded-full px-4 py-1.5 text-xs font-bold whitespace-nowrap transition bg-brand-dark text-white';
             } else {
-                element.className = 'text-xs font-medium px-3 py-1.5 rounded-full transition bg-white border border-gray-200 text-gray-600 hover:border-gray-300';
+                element.className = 'shrink-0 rounded-full px-4 py-1.5 text-xs font-bold whitespace-nowrap transition bg-white border border-gray-200 text-gray-700 hover:border-gray-300';
             }
         });
 

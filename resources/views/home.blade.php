@@ -11,27 +11,18 @@
 
     <!-- Header -->
     <div class="mb-10">
-        <div class="flex flex-col lg:flex-row justify-between items-start lg:items-end gap-6">
+        <div class="text-center">
             <div>
-                <h1 class="text-4xl md:text-5xl font-serif font-bold text-gray-900 mb-4" data-reveal-words>Jelajahi destinasi Sumatera Utara</h1>
-                <p class="text-gray-600 text-lg max-w-2xl" data-reveal-up>
+                <h1 class="text-4xl md:text-5xl leading-tight font-serif font-bold text-gray-900 mb-4" data-reveal-words>Jelajahi destinasi Sumatera Utara</h1>
+                <p class="mx-auto max-w-2xl text-gray-600 text-lg" data-reveal-up>
                     Ada {{ \App\Support\IndonesianFormat::number($facets['total']) }} destinasi wisata pilihan untuk Anda jelajahi di Sumatera Utara.
                 </p>
             </div>
-            <form action="{{ route('destinations') }}" method="GET" class="relative z-[100] flex w-full lg:w-auto gap-2" data-live-suggest data-suggest-url="{{ route('destinations.suggest') }}" autocomplete="off" role="search" data-reveal-up>
-                <div class="relative z-[110] flex-grow lg:w-72">
-                    <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">🔍</span>
-                    <input type="text" name="q" placeholder="Cari destinasi..." class="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-sm outline-none focus:border-brand-primary" autocomplete="off" aria-label="Cari destinasi" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="dashboard-search-suggestions" aria-expanded="false">
-                    <div id="dashboard-search-suggestions" data-suggest-panel class="absolute left-0 right-0 top-full z-[120] mt-2 hidden overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl" role="listbox" aria-label="Saran destinasi"></div>
-                    <p data-suggest-status class="sr-only" role="status" aria-live="polite"></p>
-                </div>
-                <button type="submit" class="bg-brand-dark hover:bg-gray-800 text-white text-sm font-bold px-5 py-2.5 rounded-xl transition">Cari</button>
-            </form>
         </div>
     </div>
 
     <!-- Stat Cards -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-12" data-reveal-stagger>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 mb-12" data-reveal-stagger>
         <div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex justify-between items-start" data-reveal-up>
             <div>
                 <p class="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Total destinasi</p>
@@ -175,16 +166,5 @@
 
         </div>
     </div>
-    @if ($topRegion !== null)
-        <div class="mt-8" data-reveal-up>
-            <x-info-wilayah
-                :region="$wikidataRegion"
-                :region-name="$topRegion['label']"
-                :region-resource="$regionResource"
-                :region-neighbors="$regionNeighbors"
-                heading-id="dashboard-region-heading"
-            />
-        </div>
-    @endif
 </div>
 @endsection

@@ -37,6 +37,7 @@ class DestinationPagesTest extends TestCase
         $response->assertDontSee('ontologi');
         $response->assertDontSee('Acehnese');
         $response->assertDontSee('Serambi');
+        $response->assertDontSee('dashboard-region-heading');
     }
 
     public function test_public_pages_do_not_display_internal_ontology_terminology(): void
@@ -66,7 +67,10 @@ class DestinationPagesTest extends TestCase
         $response->assertSee('z-[100] isolate', false);
         $response->assertSee('z-[120] mt-2', false);
         $response->assertDontSee('focus-within:border-emerald-900', false);
-        $response->assertSee('id="dashboard-search-suggestions"', false);
+        $response->assertDontSee('dashboard-search-suggestions');
+        $response->assertDontSee('placeholder="Cari destinasi..."', false);
+        $response->assertSee('lg:grid-cols-3', false);
+        $response->assertSee('md:grid-cols-3 gap-12', false);
         $response->assertDontSee('Sumatera Heritage &amp; Trails');
     }
 
@@ -77,6 +81,8 @@ class DestinationPagesTest extends TestCase
         $response->assertOk()
             ->assertSee('aria-label="Navigasi utama"', false)
             ->assertSee('order-4 flex w-full items-center justify-center', false)
+            ->assertSee('justify-center gap-x-4', false)
+            ->assertSee('xl:w-[30rem] xl:max-w-none xl:flex-none', false)
             ->assertSee('>Beranda</a>', false)
             ->assertSee('>Destinasi</a>', false)
             ->assertSee('>Peta</a>', false)
@@ -118,6 +124,12 @@ class DestinationPagesTest extends TestCase
         $response->assertSee('data-category-pills', false);
         $response->assertSee('form="destination-search-form"', false);
         $response->assertSee('<select name="dapatMelakukan"', false);
+        $response->assertSee('leading-tight font-serif font-bold', false);
+        $response->assertSee('rounded-full px-4 py-1.5 text-xs font-bold whitespace-nowrap transition', false);
+        $response->assertSee('appearance-none rounded-xl border border-gray-200 bg-white', false);
+        $response->assertSee('pointer-events-none absolute right-3 top-1/2', false);
+        $response->assertSee('justify-start gap-2 overflow-x-auto border-b border-slate-200 pb-2 md:justify-center', false);
+        $response->assertSee('flex flex-wrap items-center justify-center gap-3', false);
         $response->assertDontSee('<select name="memilikiFasilitas"', false);
         $response->assertSee('<option value="" hidden', false);
         $response->assertSee('>Urutan</option>', false);
