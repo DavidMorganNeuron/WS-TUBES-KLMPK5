@@ -135,8 +135,7 @@
             @include('partials.map-results', ['results' => $results, 'matchCount' => $matchCount, 'searchPlan' => $searchPlan, 'routeName' => 'map'])
         </div>
 
-        <div data-map-browser-footer class="p-3 bg-white border-t border-gray-200 flex justify-between items-center text-xs font-bold">
-            <span class="text-green-600 flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-green-500 animate-pulse" aria-hidden="true"></span> <span id="map-marker-count">{{ \App\Support\IndonesianFormat::number(count($markers)) }}</span> titik pada peta</span>
+        <div data-map-browser-footer class="p-3 bg-white border-t border-gray-200 flex justify-end items-center text-xs font-bold">
             <a href="{{ route('map') }}" class="text-gray-500 hover:text-gray-900">Hapus filter</a>
         </div>
     </div>

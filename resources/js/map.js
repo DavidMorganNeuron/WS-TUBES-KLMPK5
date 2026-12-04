@@ -529,7 +529,7 @@ const initLeafletMapPage = (container, config) => {
         }
     };
 
-    const focusMarker = (id) => {
+    const focusMarker = (id, { zoom = 13, duration = 0.8, openAfterAnimation = false } = {}) => {
         const marker = markers.get(id);
 
         if (! marker) {
@@ -537,8 +537,14 @@ const initLeafletMapPage = (container, config) => {
         }
 
         const openMarker = () => {
-            map.flyTo(marker.getLatLng(), 13, { duration: 0.8 });
-            marker.openPopup();
+            if (openAfterAnimation) {
+                map.once('moveend', () => marker.openPopup());
+            }
+            map.flyTo(marker.getLatLng(), zoom, { animate: true, duration });
+
+            if (! openAfterAnimation) {
+                marker.openPopup();
+            }
         };
 
         if (showAllIndividually) {
@@ -550,6 +556,23 @@ const initLeafletMapPage = (container, config) => {
         if (window.innerWidth < 768) {
             toggleSidebar(false);
         }
+    };
+
+    const focusDestinationFromQuery = () => {
+        const destinationId = new URLSearchParams(window.location.search).get('destination');
+        const marker = markers.get(destinationId);
+
+        if (! marker) {
+            return;
+        }
+
+        const { lat, lng } = marker.getLatLng();
+        if (! Number.isFinite(lat) || lat < -90 || lat > 90
+            || ! Number.isFinite(lng) || lng < -180 || lng > 180) {
+            return;
+        }
+
+        focusMarker(destinationId, { zoom: 16, duration: 1.5, openAfterAnimation: true });
     };
 
     window.fitMap = fitMap;
@@ -600,6 +623,7 @@ const initLeafletMapPage = (container, config) => {
 
     renderMarkers(config.markers ?? []);
     fitMap();
+    focusDestinationFromQuery();
 };
 
 // Tampilkan seluruh penanda destinasi menggunakan Google Maps.
@@ -1409,7 +1433,7 @@ const initGoogleMapPage = (container, config, maps) => {
         fitMap();
     };
 
-    const focusMarker = (id) => {
+    const focusMarker = (id, { zoom = 13, openAfterIdle = false } = {}) => {
         const destination = destinations.find((item) => item.id === id);
 
         if (! destination) {
@@ -1418,17 +1442,33 @@ const initGoogleMapPage = (container, config, maps) => {
 
         showAllIndividually = true;
         renderMarkers(destinations);
-        map.panTo({ lat: destination.latitude, lng: destination.longitude });
-        map.setZoom(13);
+        const position = { lat: destination.latitude, lng: destination.longitude };
+        map.panTo(position);
+        map.setZoom(zoom);
         const marker = markers.get(id);
 
         if (marker) {
-            openMarkerInfo(destination, marker);
+            if (openAfterIdle) {
+                maps.event.addListenerOnce(map, 'idle', () => openMarkerInfo(destination, marker));
+            } else {
+                openMarkerInfo(destination, marker);
+            }
         }
 
         if (window.innerWidth < 768) {
             toggleSidebar(false);
         }
+    };
+
+    const focusDestinationFromQuery = () => {
+        const destinationId = new URLSearchParams(window.location.search).get('destination');
+        const destination = destinations.find((item) => item.id === destinationId);
+
+        if (! destination || ! isValidRoutePoint(destination)) {
+            return;
+        }
+
+        focusMarker(destinationId, { zoom: 16, openAfterIdle: true });
     };
 
     map.addListener('zoom_changed', () => {
@@ -1577,6 +1617,7 @@ const initGoogleMapPage = (container, config, maps) => {
 
     renderMarkers(config.markers ?? []);
     fitMap();
+    maps.event.addListenerOnce(map, 'idle', focusDestinationFromQuery);
 };
 
 const initGoogleDetailMap = (container, maps, latitude, longitude) => {

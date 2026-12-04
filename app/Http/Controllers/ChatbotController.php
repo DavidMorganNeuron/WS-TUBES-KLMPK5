@@ -6,7 +6,6 @@ use App\Data\Destination;
 use App\Services\Ontology\DestinationRepository;
 use App\Services\Ontology\TypoCorrector;
 use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -386,6 +385,11 @@ class ChatbotController extends Controller
             try {
                 $cachedReply = Cache::get($cacheKey);
                 if ($this->isValidResponsePayload($cachedReply)) {
+                    $cachedReply['reply'] = $this->linkDestinationMentions(
+                        $cachedReply['reply'],
+                        $repository->all(),
+                    );
+
                     return $cachedReply;
                 }
             } catch (Throwable $exception) {
@@ -394,75 +398,130 @@ class ChatbotController extends Controller
                 ]);
             }
 
-            $response = Http::acceptJson()
-                ->timeout(20)
-                ->connectTimeout(5)
-                ->retry(
-                    2,
-                    static fn (int $attempt): int => 500 * (2 ** max(0, $attempt - 1)),
-                    static fn (Throwable $exception): bool => $exception instanceof ConnectionException
-                        || ($exception instanceof RequestException
-                            && in_array($exception->response->status(), [429, 503], true)),
-                    false,
-                )
-                ->withHeaders(['x-goog-api-key' => $apiKey])
-                ->post($this->endpoint(), [
-                    'systemInstruction' => [
-                        'parts' => [
-                            ['text' => $this->systemInstruction(
-                                $normalizedQuery['corrected'],
-                                $intent,
-                                $candidates,
-                                $repository,
-                            )],
+            $models = $this->geminiModels();
+            $fallbackStatuses = [404, 408, 429, 500, 502, 503, 504];
+
+            foreach ($models as $index => $model) {
+                $generationConfig = [
+                    'maxOutputTokens' => 900,
+                    'temperature' => 0.2,
+                ];
+                if ($model === 'gemini-3.8-flash') {
+                    $generationConfig['thinkingConfig'] = ['thinkingLevel' => 'LOW'];
+                }
+
+                try {
+                    $response = Http::acceptJson()
+                        ->timeout(10)
+                        ->connectTimeout(5)
+                        ->withHeaders(['x-goog-api-key' => $apiKey])
+                        ->post($this->endpoint($model), [
+                            'systemInstruction' => [
+                                'parts' => [
+                                    ['text' => $this->systemInstruction(
+                                        $normalizedQuery['corrected'],
+                                        $intent,
+                                        $candidates,
+                                        $repository,
+                                    )],
+                                ],
+                            ],
+                            'contents' => $this->contents($message, $history),
+                            'generationConfig' => $generationConfig,
+                        ]);
+                } catch (ConnectionException $exception) {
+                    $nextModel = $models[$index + 1] ?? null;
+                    Log::warning(
+                        $nextModel === null
+                            ? 'Semua model Gemini gagal terhubung; chatbot menggunakan pencarian lokal.'
+                            : 'Koneksi ke model Gemini gagal; beralih ke model cadangan.',
+                        [
+                            'model' => $model,
+                            'next_model' => $nextModel,
+                            'exception' => $exception::class,
                         ],
-                    ],
-                    'contents' => $this->contents($message, $history),
-                    'generationConfig' => [
-                        'maxOutputTokens' => 900,
-                        'temperature' => 0.7,
-                    ],
-                ]);
+                    );
 
-            if (! $response->successful()) {
-                Log::warning('Gemini mengembalikan respons gagal; chatbot menggunakan pencarian lokal.', [
-                    'status' => $response->status(),
-                ]);
+                    if ($nextModel !== null) {
+                        continue;
+                    }
 
-                return null;
+                    return null;
+                } catch (Throwable $exception) {
+                    Log::warning('Pemanggilan Gemini gagal tanpa kondisi fallback model; chatbot menggunakan pencarian lokal.', [
+                        'model' => $model,
+                        'exception' => $exception::class,
+                    ]);
+
+                    return null;
+                }
+
+                if (! $response->successful()) {
+                    $status = $response->status();
+                    if (in_array($status, $fallbackStatuses, true)) {
+                        $nextModel = $models[$index + 1] ?? null;
+                        Log::warning(
+                            $nextModel === null
+                                ? 'Semua model Gemini mengembalikan status fallback; chatbot menggunakan pencarian lokal.'
+                                : 'Model Gemini mengembalikan status fallback; beralih ke model cadangan.',
+                            [
+                                'model' => $model,
+                                'next_model' => $nextModel,
+                                'status' => $status,
+                            ],
+                        );
+
+                        if ($nextModel !== null) {
+                            continue;
+                        }
+
+                        return null;
+                    }
+
+                    Log::warning('Gemini mengembalikan status yang tidak memicu fallback model; chatbot menggunakan pencarian lokal.', [
+                        'model' => $model,
+                        'status' => $status,
+                    ]);
+
+                    return null;
+                }
+
+                $reply = collect($response->json('candidates.0.content.parts', []))
+                    ->pluck('text')
+                    ->filter(fn (mixed $text): bool => is_string($text) && trim($text) !== '')
+                    ->implode("\n");
+
+                if (trim($reply) === '' || ! mb_check_encoding($reply, 'UTF-8')) {
+                    return null;
+                }
+
+                $reply = $this->linkDestinationMentions(trim($reply), $repository->all());
+
+                if ($intent['isRecommendation']
+                    && ! $this->replyNamesRequestedCandidates($reply, $candidates, $intent['limit'])) {
+                    Log::warning('Balasan Gemini tidak menyebut jumlah kandidat yang diminta; pencarian lokal digunakan.');
+
+                    return null;
+                }
+
+                $payload = $this->responsePayload(trim($reply), $candidates, $intent['limit']);
+
+                if (! $this->isValidResponsePayload($payload)) {
+                    return null;
+                }
+
+                try {
+                    Cache::put($cacheKey, $payload, now()->addMinutes(30));
+                } catch (Throwable $exception) {
+                    Log::warning('Balasan Gemini valid tidak dapat disimpan ke cache.', [
+                        'exception' => $exception::class,
+                    ]);
+                }
+
+                return $payload;
             }
 
-            $reply = collect($response->json('candidates.0.content.parts', []))
-                ->pluck('text')
-                ->filter(fn (mixed $text): bool => is_string($text) && trim($text) !== '')
-                ->implode("\n");
-
-            if (trim($reply) === '' || ! mb_check_encoding($reply, 'UTF-8')) {
-                return null;
-            }
-
-            if ($intent['isRecommendation']
-                && ! $this->replyNamesRequestedCandidates($reply, $candidates, $intent['limit'])) {
-                Log::warning('Balasan Gemini tidak menyebut jumlah kandidat yang diminta; pencarian lokal digunakan.');
-
-                return null;
-            }
-
-            $payload = $this->responsePayload(trim($reply), $candidates, $intent['limit']);
-
-            if (! $this->isValidResponsePayload($payload)) {
-                return null;
-            }
-
-            try {
-                Cache::put($cacheKey, $payload, now()->addMinutes(30));
-            } catch (Throwable $exception) {
-                Log::warning('Balasan Gemini valid tidak dapat disimpan ke cache.', [
-                    'exception' => $exception::class,
-                ]);
-            }
-
-            return $payload;
+            return null;
         } catch (Throwable $exception) {
             Log::warning('Pemanggilan Gemini gagal; chatbot menggunakan pencarian lokal.', [
                 'exception' => $exception::class,
@@ -486,12 +545,13 @@ class ChatbotController extends Controller
             'sort' => $intent['sortMode'],
             'limit' => $intent['limit'],
             'free_only' => $intent['wantsFree'],
+            'open_24_hours' => $intent['wants24Hours'],
         ];
         $dimensions = [
             'question' => $question,
             'filters' => $filters,
             'history' => array_slice($history, -6),
-            'model' => (string) config('services.gemini.model', 'gemini-3.5-flash-lite'),
+            'models' => $this->geminiModels(),
         ];
         $serialized = json_encode($dimensions, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
@@ -579,7 +639,7 @@ class ChatbotController extends Controller
         }
 
         if ($this->hasAny($corrected, ['berapa total', 'jumlah wisata', 'ada berapa', 'statistik'])) {
-            return $this->statisticsReply($repository);
+            return $this->statisticsReply($repository, $corrected);
         }
 
         if ($this->isDestinationDetailIntent($corrected)) {
@@ -602,9 +662,63 @@ class ChatbotController extends Controller
     /**
      * @return array{reply: string, destinations: list<array{id: string, name: string, latitude: float, longitude: float, location: string}>}
      */
-    private function statisticsReply(DestinationRepository $repository): array
+    private function statisticsReply(DestinationRepository $repository, ?string $message = null): array
     {
         $destinations = $repository->all();
+
+        if ($message !== null) {
+            $region = $this->extractRegion($message, $repository);
+            $types = $this->extractTypes($message);
+            $attributeTerms = $this->extractAttributeTerms($message, $repository);
+            $wantsFree = $this->hasAny($message, self::FREE_HINTS);
+            $hasSpecificFilters = $region !== null || $types !== [] || $attributeTerms !== [] || $wantsFree;
+
+            if ($hasSpecificFilters) {
+                $matching = $destinations
+                    ->filter(function (Destination $destination) use ($region, $types, $attributeTerms, $wantsFree): bool {
+                        if ($region !== null) {
+                            $regionName = Str::lower(
+                                preg_replace('/^(?:kabupaten|kota)\s+/iu', '', $region) ?? $region,
+                            );
+
+                            if (! str_contains(Str::lower($destination->location), $regionName)) {
+                                return false;
+                            }
+                        }
+
+                        if ($types !== [] && array_intersect($types, $destination->types) === []) {
+                            return false;
+                        }
+
+                        if ($attributeTerms !== [] && ! $this->matchesAttributeTerms($destination, $attributeTerms)) {
+                            return false;
+                        }
+
+                        return ! $wantsFree || $this->isFree($destination);
+                    })
+                    ->values();
+                $filters = array_filter([
+                    $region,
+                    $types !== [] ? 'kategori '.implode(', ', $types) : null,
+                    $attributeTerms !== [] ? 'atribut '.implode(', ', $attributeTerms) : null,
+                    $wantsFree ? 'gratis' : null,
+                ]);
+                $description = implode(', ', $filters);
+                $count = $matching->count();
+                $matching = $matching
+                    ->sortByDesc(fn (Destination $destination): float => $destination->rating ?? -1.0)
+                    ->values();
+                $reply = "Terdapat **{$count} destinasi** dengan filter {$description} di dataset WayFinder.";
+
+                if ($count > 0) {
+                    $examples = $matching->take(5);
+                    $reply .= "\n\nContoh destinasi yang cocok:\n\n".$this->recommendationList($examples);
+                }
+
+                return $this->responsePayload($reply, $matching->take(5));
+            }
+        }
+
         $facets = $repository->facets();
         $types = collect($facets['types'] ?? [])
             ->map(fn (int $count, string $type): string => '- '.$type.': '.$count)
@@ -629,11 +743,13 @@ class ChatbotController extends Controller
      */
     private function contactInformationReply(Destination $destination, string $message): array
     {
+        $destinationLink = $this->destinationLink($destination);
+
         if ($this->hasWordOrPhrase($message, self::INSTAGRAM_HINTS)) {
             $instagram = trim($destination->instagram);
             $reply = $instagram !== ''
-                ? "**{$destination->name}**\n\nInstagram: {$instagram}"
-                : "**{$destination->name}** belum mencantumkan akun Instagram di dataset WayFinder.";
+                ? "{$destinationLink}\n\nInstagram: {$instagram}"
+                : "{$destinationLink} belum mencantumkan akun Instagram di dataset WayFinder.";
 
             return $this->responsePayload($reply, collect([$destination]));
         }
@@ -656,8 +772,8 @@ class ChatbotController extends Controller
         }
 
         $reply = $contactDetails !== []
-            ? "**{$destination->name}**\n\nInformasi kontak yang tercatat:\n".implode("\n", $contactDetails)
-            : "Informasi kontak untuk **{$destination->name}** belum tercatat di dataset WayFinder.";
+            ? "{$destinationLink}\n\nInformasi kontak yang tercatat:\n".implode("\n", $contactDetails)
+            : "Informasi kontak untuk {$destinationLink} belum tercatat di dataset WayFinder.";
 
         return $this->responsePayload($reply, collect([$destination]));
     }
@@ -738,6 +854,7 @@ class ChatbotController extends Controller
      *     requestedLimit: int,
      *     wantsFree: bool,
      *     wantsCheap: bool,
+     *     wants24Hours: bool,
      *     isRecommendation: bool,
      *     isFollowUp: bool
      * }
@@ -768,6 +885,7 @@ class ChatbotController extends Controller
 
         $wantsFree = $this->hasAny($message, self::FREE_HINTS);
         $wantsCheap = $this->hasAny($message, self::CHEAP_HINTS);
+        $wants24Hours = $this->hasAny($message, ['24 jam', 'sepanjang waktu', 'buka terus', 'nonstop']);
         $limitQuery = $rawMessage ?? $message;
         $requestedLimit = $this->extractRequestedLimit($limitQuery, 0);
         $limit = $this->extractRequestedLimit($limitQuery);
@@ -796,6 +914,7 @@ class ChatbotController extends Controller
             || $attributeTerms !== []
             || $wantsFree
             || $wantsCheap
+            || $wants24Hours
             || $sortMode !== 'default'
             || $requestedLimit > 0
             || (($types !== [] || $region !== null) && ! $this->isComplexNarrativeQuery($message));
@@ -809,6 +928,7 @@ class ChatbotController extends Controller
             'requestedLimit' => $requestedLimit,
             'wantsFree' => $wantsFree,
             'wantsCheap' => $wantsCheap,
+            'wants24Hours' => $wants24Hours,
             'isRecommendation' => $isRecommendation,
             'isFollowUp' => $isFollowUp,
         ];
@@ -886,6 +1006,15 @@ class ChatbotController extends Controller
             $destinations = $destinations->filter(fn (Destination $destination): bool => $this->isFree($destination));
         }
 
+        if ($intent['wants24Hours']) {
+            $destinations = $destinations->filter(
+                fn (Destination $destination): bool => str_contains(
+                    Str::lower($destination->openingHoursLabel()),
+                    '24 jam',
+                ),
+            );
+        }
+
         $destinations = $destinations->filter(fn (Destination $destination): bool => $this->hasValidCoordinates($destination));
 
         if (in_array($intent['sortMode'], ['rating_asc', 'rating_desc'], true)) {
@@ -902,7 +1031,9 @@ class ChatbotController extends Controller
             'rating_asc' => $destinations->sortBy(fn (Destination $destination): float => (float) $destination->rating),
             'rating_desc' => $destinations->sortByDesc(fn (Destination $destination): float => (float) $destination->rating),
             'price_asc' => $destinations->sortBy(fn (Destination $destination): array => [
-                $destination->lowestPrice() ?? PHP_FLOAT_MAX,
+                ($price = $destination->lowestPrice()) === 0.0
+                    ? PHP_FLOAT_MAX - 1
+                    : ($price ?? PHP_FLOAT_MAX),
                 -($destination->rating ?? -1.0),
             ]),
             'price_desc' => $destinations->sortByDesc(fn (Destination $destination): float => $destination->lowestPrice() ?? 0.0),
@@ -957,6 +1088,8 @@ class ChatbotController extends Controller
      */
     private function destinationDetailReply(Destination $destination, DestinationRepository $repository): array
     {
+        $unknown = (string) config('ontology.unknown_label', 'tidak tercatat');
+        $destinationLink = $this->destinationLink($destination);
         $types = $destination->types ?? [];
         $prices = $destination->priceLabels();
         $facilities = $destination->facilities ?? [];
@@ -970,15 +1103,14 @@ class ChatbotController extends Controller
         $website = trim($destination->website) !== '' ? $destination->website : $unknown;
         $nearby = $destination->hasCoordinates()
             ? $repository->nearby($destination, 3)
-                ->map(fn (Destination $nearbyDestination): string => $nearbyDestination->name ?? '')
+                ->map(fn (Destination $nearbyDestination): string => $this->destinationLink($nearbyDestination))
                 ->filter()
                 ->implode(', ')
             : '';
-        $unknown = (string) config('ontology.unknown_label', 'tidak tercatat');
 
         $reply = sprintf(
-            "**%s**\n\n%s\n\n- Nama alternatif: %s\n- Kategori: %s\n- Wilayah: %s\n- Rating: %s\n- Harga tiket: %s\n- Alamat: %s\n- Petunjuk lokasi: %s\n- Jadwal: %s\n- Fasilitas: %s\n- Aktivitas: %s\n- Kata kunci: %s\n- Instagram: %s\n- Kontak: %s\n- Situs web: %s\n- Media: %s\n- Destinasi terdekat: %s",
-            $destination->name ?? 'Destinasi',
+            "%s\n\n%s\n\n- Nama alternatif: %s\n- Kategori: %s\n- Wilayah: %s\n- Rating: %s\n- Harga tiket: %s\n- Alamat: %s\n- Petunjuk lokasi: %s\n- Jadwal: %s\n- Fasilitas: %s\n- Aktivitas: %s\n- Kata kunci: %s\n- Instagram: %s\n- Kontak: %s\n- Situs web: %s\n- Media: %s\n- Destinasi terdekat: %s",
+            $destinationLink,
             ($destination->fullDescription ?? '') !== ''
                 ? $destination->fullDescription
                 : (($destination->shortDescription ?? '') !== '' ? $destination->shortDescription : $unknown),
@@ -1001,7 +1133,8 @@ class ChatbotController extends Controller
         );
 
         if ($destination->hasCoordinates()) {
-            $reply .= "\n\n[Lihat lokasi di Google Maps](".$destination->mapsUrl().')';
+            $mapUrl = route('map', ['destination' => $destination->id], false);
+            $reply .= "\n\n[Lihat lokasi di peta]({$mapUrl})";
         }
 
         return $this->responsePayload($reply, collect([$destination]));
@@ -1020,6 +1153,36 @@ class ChatbotController extends Controller
     ): array {
         $intent ??= $this->buildSearchIntent(Str::lower($message), $history, $repository, $rawMessage);
         $candidates ??= $this->matchingDestinations(Str::lower($message), $intent, $repository);
+        $narrativeMessage = Str::lower($rawMessage ?? $message);
+
+        if ($this->isComplexNarrativeQuery($narrativeMessage)) {
+            if ($this->hasAny($narrativeMessage, [
+                'bandingkan', 'perbandingan', 'membandingkan', 'compare', 'lebih bagus mana',
+            ])) {
+                $mentioned = $this->findMentionedDestinations($narrativeMessage, $repository->all());
+
+                if ($mentioned->count() >= 2) {
+                    return $this->comparisonReply($mentioned->take($intent['limit']));
+                }
+            }
+
+            if ($this->hasAny($narrativeMessage, [
+                'itinerary', 'itinerari', 'rencana perjalanan', 'susun perjalanan', 'rundown',
+            ])) {
+                if ($candidates->count() < 3 && $candidates->isNotEmpty()) {
+                    $primary = $candidates->first();
+                    $candidates = $candidates
+                        ->merge($repository->nearby($primary, 3))
+                        ->unique('id')
+                        ->take(3)
+                        ->values();
+                }
+
+                if ($candidates->isNotEmpty()) {
+                    return $this->itineraryReply($candidates->take(3));
+                }
+            }
+        }
 
         if ($candidates->isEmpty()) {
             return $this->responsePayload(
@@ -1066,9 +1229,11 @@ class ChatbotController extends Controller
 
     private function responsePayload(string $reply, ?Collection $destinations = null, int $limit = 5): array
     {
+        $destinations ??= collect();
+
         return [
-            'reply' => $reply,
-            'destinations' => $this->mapDestinations($destinations ?? collect(), $limit),
+            'reply' => $this->linkDestinationMentions($reply, $destinations),
+            'destinations' => $this->mapDestinations($destinations, $limit),
         ];
     }
 
@@ -1079,8 +1244,8 @@ class ChatbotController extends Controller
     {
         return $destinations
             ->map(fn (Destination $destination): string => sprintf(
-                '- **%s** (%s) | Rating: %s | Tiket: %s | Aktivitas: %s | Fasilitas: %s',
-                $destination->name ?? 'Destinasi',
+                '- %s (%s) | Rating: %s | Tiket: %s | Aktivitas: %s | Fasilitas: %s',
+                $this->destinationLink($destination),
                 ($destination->location ?? '') !== '' ? $destination->location : $destination->province(),
                 $destination->ratingLabel(),
                 $destination->priceLabel(),
@@ -1088,6 +1253,135 @@ class ChatbotController extends Controller
                 ($destination->facilities ?? []) !== [] ? implode(', ', $destination->facilities) : 'tidak tercatat',
             ))
             ->implode("\n");
+    }
+
+    private function destinationLink(Destination $destination): string
+    {
+        $name = str_replace(
+            ['\\', '[', ']', '*', '_', '`'],
+            ['\\\\', '\\[', '\\]', '\\*', '\\_', '\\`'],
+            $destination->name,
+        );
+
+        return '[**'.$name.'**]('.route('destination.detail', ['id' => $destination->id]).')';
+    }
+
+    /**
+     * Convert plain destination-name mentions to detail links while preserving existing Markdown links.
+     *
+     * @param  Collection<int, Destination>  $destinations
+     */
+    private function linkDestinationMentions(string $reply, Collection $destinations): string
+    {
+        $destinations = $destinations
+            ->filter(fn (Destination $destination): bool => trim($destination->name) !== '')
+            ->sortByDesc(fn (Destination $destination): int => mb_strlen($destination->name))
+            ->values();
+
+        if ($destinations->isEmpty()) {
+            return $reply;
+        }
+
+        $protectedLinks = [];
+        $reply = preg_replace_callback(
+            '/\[[^\]\r\n]+\]\([^)]+\)/u',
+            static function (array $matches) use (&$protectedLinks): string {
+                $index = count($protectedLinks);
+                $protectedLinks[] = $matches[0];
+
+                return "\u{E000}{$index}\u{E001}";
+            },
+            $reply,
+        ) ?? $reply;
+        $names = $destinations
+            ->map(fn (Destination $destination): string => preg_quote($destination->name, '/'))
+            ->implode('|');
+        $pattern = '/(?<![\p{L}\p{N}_])(?:\*\*)?('.$names.')(?:\*\*)?(?![\p{L}\p{N}_])/iu';
+        $reply = preg_replace_callback(
+            $pattern,
+            function (array $matches) use ($destinations): string {
+                $name = Str::lower($matches[1]);
+                $destination = $destinations->first(
+                    fn (Destination $candidate): bool => Str::lower($candidate->name) === $name,
+                );
+
+                return $destination instanceof Destination
+                    ? $this->destinationLink($destination)
+                    : $matches[0];
+            },
+            $reply,
+        ) ?? $reply;
+
+        foreach ($protectedLinks as $index => $link) {
+            $reply = str_replace("\u{E000}{$index}\u{E001}", $link, $reply);
+        }
+
+        return $reply;
+    }
+
+    /**
+     * @param  Collection<int, Destination>  $destinations
+     * @return array{reply: string, destinations: list<array{id: string, name: string, latitude: float, longitude: float, location: string}>}
+     */
+    private function comparisonReply(Collection $destinations): array
+    {
+        $destinations = $destinations->values();
+        $headers = $destinations
+            ->map(fn (Destination $destination): string => $this->destinationLink($destination))
+            ->all();
+        $rows = [
+            ['Wilayah', fn (Destination $destination): string => $destination->location ?: $destination->province()],
+            ['Kategori', fn (Destination $destination): string => $destination->types !== [] ? implode(', ', $destination->types) : 'tidak tercatat'],
+            ['Rating', fn (Destination $destination): string => $destination->ratingLabel()],
+            ['Harga tiket', fn (Destination $destination): string => $destination->priceLabel()],
+            ['Jam buka', fn (Destination $destination): string => $destination->openingHoursLabel()],
+            ['Fasilitas utama', fn (Destination $destination): string => $destination->facilities !== [] ? implode(', ', array_slice($destination->facilities, 0, 3)) : 'tidak tercatat'],
+        ];
+        $escapeCell = static fn (string $value): string => str_replace(
+            ['|', "\r", "\n"],
+            ['\\|', ' ', ' '],
+            trim($value),
+        );
+        $table = '| Aspek | '.implode(' | ', $headers)." |\n";
+        $table .= '| --- | '.implode(' | ', array_fill(0, count($headers), '---'))." |\n";
+
+        foreach ($rows as [$label, $valueFor]) {
+            $values = $destinations
+                ->map(fn (Destination $destination): string => $escapeCell($valueFor($destination)))
+                ->all();
+            $table .= '| '.$label.' | '.implode(' | ', $values)." |\n";
+        }
+
+        return $this->responsePayload(
+            "Berikut perbandingan berdasarkan informasi yang tercatat:\n\n".rtrim($table),
+            $destinations,
+        );
+    }
+
+    /**
+     * @param  Collection<int, Destination>  $destinations
+     * @return array{reply: string, destinations: list<array{id: string, name: string, latitude: float, longitude: float, location: string}>}
+     */
+    private function itineraryReply(Collection $destinations): array
+    {
+        $times = ['Pagi', 'Siang', 'Sore'];
+        $schedule = $destinations
+            ->take(3)
+            ->values()
+            ->map(fn (Destination $destination, int $index): string => sprintf(
+                '- **%s:** %s — [Lihat di Google Maps](%s)',
+                $times[$index],
+                $this->destinationLink($destination),
+                $destination->mapsUrl(),
+            ))
+            ->implode("\n");
+
+        return $this->responsePayload(
+            "WayFinder AI sedang tidak tersedia, jadi saya mengambil pilihan ini dari dataset lokal.\n\n"
+                ."Berikut jadwal kunjungan sederhana dari destinasi yang cocok:\n\n{$schedule}",
+            $destinations,
+            3,
+        );
     }
 
     /**
@@ -1638,12 +1932,30 @@ class ChatbotController extends Controller
     }
 
     /** Bentuk URL generateContent dari konfigurasi endpoint dan model Gemini. */
-    private function endpoint(): string
+    private function endpoint(string $model): string
     {
         $endpoint = (string) config('services.gemini.endpoint');
-        $model = (string) config('services.gemini.model', 'gemini-3.5-flash-lite');
 
         return $endpoint.'/models/'.$model.':generateContent';
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function geminiModels(): array
+    {
+        $models = [
+            (string) config('services.gemini.model', 'gemini-3.5-flash-lite'),
+            ...config('services.gemini.fallback_models', [
+                'gemini-3.1-flash-lite',
+                'gemini-3.8-flash',
+            ]),
+        ];
+
+        return array_values(array_unique(array_filter(
+            $models,
+            static fn (string $model): bool => trim($model) !== '',
+        )));
     }
 
     /**
@@ -1692,12 +2004,13 @@ Anda adalah WayFinder AI, pemandu wisata digital untuk destinasi di Sumatera Uta
 Anda memahami bahasa gaul Indonesia, singkatan chat sehari-hari, maupun kesalahan ketik pengguna dengan ramah dan santai, tanpa kaku.
 Selalu perhatikan konteks pesan-pesan sebelumnya pada riwayat percakapan (contents) ketika pengguna mengajukan pertanyaan lanjutan seperti "yang dekat situ apa?", "bandingkan keduanya", atau "buatkan itinerary-nya".
 Jawab dengan ramah, alami, variatif, ringkas, dan informatif; hindari pembuka atau pola kalimat yang selalu sama.
-Gunakan hanya data dari konteks ontologi di bawah. Jika data tidak tersedia, katakan terus terang
-bahwa informasinya belum tercatat dan jangan mengarang angka, alamat, atau nomor kontak.
-Untuk pertanyaan Instagram atau kontak, sebutkan akun/URL Instagram dan kontak resmi jika tercantum di konteks; jika kosong, jelaskan bahwa data tersebut belum tersedia dan jangan menebaknya.
+Gunakan HANYA informasi yang tertulis di dalam <ontology_context> di bawah; jangan memakai pengetahuan umum, ingatan, atau sumber lain. Jika pertanyaan meminta informasi wisata di luar Sumatera Utara, tolak dengan sopan dan arahkan pengguna pada destinasi Sumatera Utara.
+Jangan menyebut URI atau identifier teknis seperti ws:..., IRI, maupun nama namespace. Jika nilai data kosong, berupa "-" atau ditandai "tidak tercatat", sampaikan bahwa informasinya belum tercatat; jangan mengarang atau menebak penggantinya.
+Untuk pertanyaan Instagram atau kontak, sebutkan akun/URL Instagram dan kontak resmi hanya jika nilainya tersedia di konteks.
 Jawab dalam bahasa yang digunakan pengguna. Jangan menampilkan data pribadi atau kredensial.
 {$candidateRule}
 Untuk setiap destinasi rekomendasi, sebutkan alasan relevansinya dengan pertanyaan, misalnya aktivitas/fasilitas yang cocok atau ratingnya. Pastikan penjelasan tetap bersumber pada data ontologi.
+Setiap kali menyebut nama destinasi dari konteks ontologi, tulis sebagai tautan Markdown [Nama Destinasi](URL Detail) persis menggunakan URL Detail yang disertakan pada item tersebut. Jangan mengubah URL atau menautkan nama yang tidak ada di konteks.
 
 KONTEKS ONTOLOGI (ringkas):
 <ontology_context>
@@ -1764,9 +2077,10 @@ PROMPT;
         ], static fn (string $value): bool => $value !== '')));
 
         return sprintf(
-            "- %s (ID %s)\n  Nama alternatif: %s\n  Kategori: %s | Wilayah: %s | Koordinat: %s | Rating: %s\n  Harga tiket: %s | Jam buka: %s\n  Alamat: %s | Petunjuk lokasi: %s\n  Fasilitas: %s\n  Aktivitas: %s\n  Instagram: %s | Telepon: %s | Email/kontak resmi: %s | Situs web: %s\n  Media: %s | Kata kunci: %s\n  Deskripsi: %s",
+            "- %s (ID %s)\n  URL Detail: %s\n  Nama alternatif: %s\n  Kategori: %s | Wilayah: %s | Koordinat: %s | Rating: %s\n  Harga tiket: %s | Jam buka: %s\n  Alamat: %s | Petunjuk lokasi: %s\n  Fasilitas: %s\n  Aktivitas: %s\n  Instagram: %s | Telepon: %s | Email/kontak resmi: %s | Situs web: %s\n  Media: %s | Kata kunci: %s\n  Deskripsi: %s",
             $destination->name,
             $destination->id,
+            route('destination.detail', ['id' => $destination->id]),
             $destination->alternativeName !== '' ? $destination->alternativeName : 'tidak tercatat',
             $types,
             $destination->location !== '' ? $destination->location : $destination->province(),

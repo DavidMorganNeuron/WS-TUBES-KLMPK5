@@ -6,6 +6,13 @@ const MAX_HISTORY = 10;
 const MAX_MESSAGE_LENGTH = 800;
 const MAX_STORED_TURNS = 60;
 const GREETING = 'Halo! Ada destinasi wisata di Sumatera Utara yang ingin Anda cari atau tanyakan?';
+const QUICK_REPLIES = [
+    'Berapa total destinasi wisata di Sumut?',
+    'Rekomendasi wisata untuk berkemah',
+    'Wisata alam gratis di Samosir',
+    'Wisata rating tertinggi di Medan',
+    'Info lengkap Istana Maimun',
+];
 
 const welcomeTurn = () => ({ role: 'model', text: GREETING, status: 'complete' });
 
@@ -16,11 +23,42 @@ marked.setOptions({
 
 const csrfToken = () => document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') ?? '';
 
-const renderMarkdown = (text) => DOMPurify.sanitize(marked.parse(String(text ?? ''), { async: false }), {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ['button', 'embed', 'form', 'iframe', 'input', 'object', 'script', 'style'],
-    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'style'],
-});
+const renderMarkdown = (text) => {
+    const safeHtml = DOMPurify.sanitize(marked.parse(String(text ?? ''), { async: false }), {
+        USE_PROFILES: { html: true },
+        FORBID_TAGS: ['button', 'embed', 'form', 'iframe', 'input', 'object', 'script', 'style'],
+        FORBID_ATTR: ['onerror', 'onload', 'onclick', 'style'],
+    });
+    const template = document.createElement('template');
+
+    template.innerHTML = safeHtml;
+    template.content.querySelectorAll('a[href]').forEach((link) => {
+        link.classList.add('underline', 'font-semibold', 'text-amber-800', 'hover:text-amber-950');
+
+        let url;
+        try {
+            url = new URL(link.href, window.location.href);
+        } catch {
+            link.removeAttribute('href');
+            link.removeAttribute('target');
+            link.removeAttribute('rel');
+
+            return;
+        }
+
+        if (url.origin !== window.location.origin && ['http:', 'https:'].includes(url.protocol)) {
+            link.setAttribute('target', '_blank');
+            link.setAttribute('rel', 'noopener noreferrer');
+
+            return;
+        }
+
+        link.removeAttribute('target');
+        link.removeAttribute('rel');
+    });
+
+    return template.innerHTML;
+};
 
 const initialState = () => ({
     isOpen: false,
@@ -100,12 +138,12 @@ const readState = () => {
     }
 };
 
-const createBubble = (turn) => {
+const createBubble = (turn, showQuickReplies = false) => {
     const wrapper = document.createElement('article');
     const isUser = turn.role === 'user';
     const isError = turn.role === 'error';
 
-    wrapper.className = isUser ? 'flex justify-end' : 'flex justify-start';
+    wrapper.className = isUser ? 'flex justify-end' : showQuickReplies ? 'flex flex-col items-start' : 'flex justify-start';
     wrapper.setAttribute('aria-label', isUser ? 'Pesan Anda' : isError ? 'Pesan kesalahan' : 'Balasan WayFinder AI');
 
     const bubble = document.createElement('div');
@@ -122,6 +160,25 @@ const createBubble = (turn) => {
     }
 
     wrapper.appendChild(bubble);
+
+    if (showQuickReplies) {
+        const quickReplies = document.createElement('div');
+        quickReplies.className = 'mt-2.5 flex flex-wrap gap-2';
+        quickReplies.dataset.quickReplies = '';
+        quickReplies.setAttribute('role', 'group');
+        quickReplies.setAttribute('aria-label', 'Pertanyaan cepat');
+
+        QUICK_REPLIES.forEach((question) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'cursor-pointer rounded-full border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs text-gray-800 transition hover:border-stone-300 hover:bg-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#92400e]';
+            button.dataset.quickReply = question;
+            button.textContent = question;
+            quickReplies.appendChild(button);
+        });
+
+        wrapper.appendChild(quickReplies);
+    }
 
     return wrapper;
 };
@@ -207,7 +264,14 @@ const initChatbot = () => {
     };
 
     const renderTurns = () => {
-        messageList.replaceChildren(...state.turns.map(createBubble));
+        const showQuickReplies = state.turns.length === 1
+            && state.turns[0].role === 'model'
+            && state.turns[0].text === GREETING;
+
+        messageList.replaceChildren(...state.turns.map((turn, index) => createBubble(
+            turn,
+            showQuickReplies && index === 0,
+        )));
         scrollToLatest();
     };
 
@@ -515,6 +579,25 @@ const initChatbot = () => {
         input.value = '';
         await sendPendingMessage(pending, userTurn);
     };
+
+    messageList.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-quick-reply]');
+
+        if (! button || activeRequest || ! messageList.contains(button)) {
+            return;
+        }
+
+        const message = button.dataset.quickReply?.trim();
+
+        if (! message) {
+            return;
+        }
+
+        button.closest('[data-quick-replies]')?.remove();
+        input.value = message;
+        syncSendState();
+        void sendMessage();
+    });
 
     const focusableElements = () => Array.from(
         dialog.querySelectorAll('button:not(:disabled), textarea, [href], [tabindex]:not([tabindex="-1"])'),

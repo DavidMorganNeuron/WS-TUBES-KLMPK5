@@ -51,7 +51,7 @@ class DestinationRepositoryGoldenTest extends TestCase
         $dashboardFacets = array_intersect_key($dashboard, $golden['facets']);
         $this->assertSame($golden['facets'], $dashboardFacets);
         $this->assertSame(
-            ['ws-070', 'ws-019', 'ws-054', 'ws-127', 'ws-180'],
+            ['ws-070', 'ws-019', 'ws-054', 'ws-125', 'ws-177'],
             $dashboard['top_rated']->pluck('id')->all(),
         );
         $this->assertSame(
@@ -70,7 +70,7 @@ class DestinationRepositoryGoldenTest extends TestCase
 
         $this->assertNotNull($destination);
         $this->assertSame('Sumatera Utara', $destination->province());
-        $this->assertSame(['Sumatera Utara' => 304], $repository->facets()['provinces']);
+        $this->assertSame(['Sumatera Utara' => 323], $repository->facets()['provinces']);
         $this->assertSame(
             $allIds,
             $repository->search(['provinsi' => 'Aceh', 'sort' => 'id'])->pluck('id')->all(),

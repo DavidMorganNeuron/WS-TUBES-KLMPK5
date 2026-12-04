@@ -216,7 +216,7 @@ class DestinationPagesTest extends TestCase
 
         $response->assertOk();
         $response->assertSee($destination->name);
-        $response->assertSee('property="ws:idDestinasi"', false);
+        $response->assertSee('typeof="schema:TouristAttraction ws:DestinasiWisata"', false);
         $response->assertSee($destination->id);
         if ($destination->priceLabels() !== []) {
             $response->assertSee($destination->priceLabels()[0]);
@@ -595,7 +595,8 @@ class DestinationPagesTest extends TestCase
         $response->assertOk();
         $response->assertSee('WayFinderMapConfig');
         $response->assertSee('ws-002');
-        $response->assertSee('titik pada peta');
+        $response->assertDontSee('titik pada peta');
+        $response->assertSee('id="map-footer-marker-count"', false);
         $response->assertSee('data-map-all');
         $response->assertSee('>SATUAN</button>', false);
         $response->assertDontSee('unpkg.com');

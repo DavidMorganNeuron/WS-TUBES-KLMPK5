@@ -39,7 +39,7 @@ final class WikidataIntegrationTest extends TestCase
         $parser = new TurtleParser;
         $consistency = app(OntologyDestinationIdConsistency::class);
         $v3Triples = $parser->parseTriplesFile(base_path('database/ontology/wisata_sumut_v3.ttl'));
-        $sourceRows = $parser->parseFile(base_path('database/ontology/wisata_sumut_v2.ttl'));
+        $sourceRows = app(\App\Services\Ontology\OntologyGraphMapper::class)->destinations($v3Triples);
 
         $consistency->validate($sourceRows, $v3Triples);
 

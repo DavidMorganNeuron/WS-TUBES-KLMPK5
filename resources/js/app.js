@@ -395,7 +395,6 @@ const initLiveMap = () => {
             window.refreshWayfinderAnimations?.(results);
 
             setText('map-sidebar-count', numberFormatter.format(payload.matchCount));
-            setText('map-marker-count', numberFormatter.format(payload.markerCount));
             setText('map-footer-match-count', numberFormatter.format(payload.matchCount));
             setText('map-footer-marker-count', numberFormatter.format(payload.markerCount));
 
@@ -462,9 +461,9 @@ const initLiveMap = () => {
             const isMatch = element.dataset.jenis === jenis;
 
             if (isMatch) {
-                element.className = 'text-xs font-bold px-4 py-1.5 rounded-full whitespace-nowrap transition bg-brand-dark text-white';
+                element.className = 'text-xs font-bold px-4 py-1.5 rounded-full whitespace-nowrap flex items-center gap-1 transition bg-brand-dark text-white';
             } else {
-                element.className = 'text-xs font-bold px-4 py-1.5 rounded-full whitespace-nowrap transition bg-white border border-gray-200 text-gray-700 hover:border-gray-300';
+                element.className = 'text-xs font-bold px-4 py-1.5 rounded-full whitespace-nowrap flex items-center gap-1 transition bg-white border border-gray-200 text-gray-700 hover:border-gray-300';
             }
         });
 

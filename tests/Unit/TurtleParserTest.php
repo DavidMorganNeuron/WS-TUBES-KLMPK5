@@ -20,7 +20,7 @@ class TurtleParserTest extends TestCase
 
     public function test_it_parses_destinations_from_the_local_turtle_file(): void
     {
-        $rows = $this->parser->parseFile('database/ontology/wisata_sumut_v2.ttl');
+        $rows = $this->localRows();
 
         $this->assertNotEmpty($rows);
         $this->assertSame('ws-001', $rows[0]['idDestinasi']);
@@ -29,7 +29,7 @@ class TurtleParserTest extends TestCase
 
     public function test_local_turtle_dataset_has_unique_ids_and_required_fields(): void
     {
-        $rows = $this->parser->parseFile('database/ontology/wisata_sumut_v2.ttl');
+        $rows = $this->localRows();
         $ids = array_column($rows, 'idDestinasi');
 
         $this->assertNotEmpty($rows);
@@ -43,7 +43,7 @@ class TurtleParserTest extends TestCase
 
     public function test_it_parses_typed_literals_and_coordinates(): void
     {
-        $rows = $this->parser->parseFile('database/ontology/wisata_sumut_v2.ttl');
+        $rows = $this->localRows();
         $destination = Destination::fromArray($rows[0]);
 
         $this->assertStringContainsString('Turunan Bolon', $destination->fullDescription);
@@ -55,15 +55,15 @@ class TurtleParserTest extends TestCase
 
     public function test_it_splits_multi_value_properties_and_normalizes_empty_fields(): void
     {
-        $rows = $this->parser->parseFile('database/ontology/wisata_sumut_v2.ttl');
+        $rows = $this->localRows();
         $pelaruga = Destination::fromArray(collect($rows)->firstWhere('idDestinasi', 'ws-148'));
 
         $this->assertSame(['Alam', 'Kuliner'], $pelaruga->types);
-        $this->assertSame(['10000'], $pelaruga->prices);
-        $this->assertSame(10000.0, $pelaruga->lowestPrice());
+        $this->assertSame(['0'], $pelaruga->prices);
+        $this->assertSame(0.0, $pelaruga->lowestPrice());
         $this->assertContains('Tempat Parkir', $pelaruga->facilities);
         $this->assertSame('', $pelaruga->email);
-        $this->assertSame(4.6, $pelaruga->rating);
+        $this->assertSame(4.3, $pelaruga->rating);
     }
 
     public function test_it_adds_a_width_hint_to_wikimedia_file_paths(): void
@@ -141,8 +141,8 @@ class TurtleParserTest extends TestCase
             $rows,
         ));
 
-        $this->assertCount(304, $destinations);
-        $this->assertSame(282, $destinations->where('openingHours', '!=', '')->count());
+        $this->assertCount(323, $destinations);
+        $this->assertSame(301, $destinations->where('openingHours', '!=', '')->count());
         $this->assertSame(22, $destinations->where('openingHours', '')->count());
     }
 
@@ -198,5 +198,15 @@ TTL;
         $this->assertSame('98.34891832517512', $triples[1]['object']['value']);
         $this->assertSame('Air Terjun Lae Mbilulu', $triples[4]['object']['value']);
         $this->assertSame('id', $triples[4]['object']['language']);
+    }
+
+    /**
+     * @return list<array<string, string|null>>
+     */
+    private function localRows(): array
+    {
+        $triples = $this->parser->parseTriplesFile('database/ontology/wisata_sumut_v3.ttl');
+
+        return app(OntologyGraphMapper::class)->destinations($triples);
     }
 }

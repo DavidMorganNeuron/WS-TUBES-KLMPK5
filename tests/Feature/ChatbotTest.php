@@ -25,6 +25,44 @@ class ChatbotTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_greetings_and_statistics_still_use_local_logic_with_a_gemini_key(): void
+    {
+        config()->set('services.gemini.key', 'test-key');
+        Http::fake();
+
+        $this->postJson('/chat', ['message' => 'Halo!'])
+            ->assertOk()
+            ->assertJsonStructure(['reply', 'destinations']);
+
+        $total = app(DestinationRepository::class)->all()->count();
+        $statistics = $this->postJson('/chat', ['message' => 'Berapa total wisata?'])
+            ->assertOk();
+
+        $this->assertStringContainsString('**'.$total.' destinasi**', $statistics->json('reply'));
+        Http::assertNothingSent();
+    }
+
+    public function test_chatbot_returns_destination_details_for_the_istana_maimun_quick_reply(): void
+    {
+        config()->set('services.gemini.key', '');
+
+        $response = $this->postJson('/chat', [
+            'message' => 'Info lengkap Istana Maimun',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonStructure(['reply', 'destinations'])
+            ->assertJsonPath('destinations.0.name', 'Istana Maimun');
+        $this->assertStringContainsString('Nama alternatif:', $response->json('reply'));
+        $this->assertStringContainsString('Destinasi terdekat:', $response->json('reply'));
+        $this->assertStringContainsString(
+            '[Lihat lokasi di peta]('.route('map', ['destination' => $response->json('destinations.0.id')], false).')',
+            $response->json('reply'),
+        );
+        $this->assertStringNotContainsString('[Lihat lokasi di Google Maps]', $response->json('reply'));
+        Http::assertNothingSent();
+    }
+
     public function test_chatbot_validates_message_length_and_history_shape(): void
     {
         config()->set('services.gemini.key', 'test-key');
@@ -59,7 +97,7 @@ class ChatbotTest extends TestCase
         Http::fake([
             'generativelanguage.googleapis.com/*' => Http::response([
                 'candidates' => [
-                    ['content' => ['parts' => [['text' => 'Danau Toba adalah danau vulkanik.']]]],
+                    ['content' => ['parts' => [['text' => '**Danau Toba** adalah danau vulkanik.']]]],
                 ],
             ]),
         ]);
@@ -79,13 +117,16 @@ class ChatbotTest extends TestCase
         Http::assertSentCount(1);
 
         $response->assertOk()
-            ->assertJsonPath('reply', 'Danau Toba adalah danau vulkanik.')
             ->assertJsonStructure([
                 'reply',
                 'destinations' => [
                     '*' => ['id', 'name', 'latitude', 'longitude', 'location'],
                 ],
             ]);
+        $this->assertStringContainsString(
+            '[**Danau Toba**]('.route('destination.detail', ['id' => 'ws-028']).')',
+            $response->json('reply'),
+        );
 
         Http::assertSent(function (Request $request): bool {
             $payload = $request->data();
@@ -100,8 +141,12 @@ class ChatbotTest extends TestCase
                 && $payload['contents'][6]['parts'][0]['text'] === 'Buatkan itinerary 3 hari ke Danau Toba'
                 && str_contains($payload['systemInstruction']['parts'][0]['text'], 'KONTEKS ONTOLOGI')
                 && str_contains($payload['systemInstruction']['parts'][0]['text'], 'Danau Toba')
+                && str_contains($payload['systemInstruction']['parts'][0]['text'], 'URL Detail: ')
+                && str_contains($payload['systemInstruction']['parts'][0]['text'], 'HANYA informasi yang tertulis di dalam <ontology_context>')
+                && str_contains($payload['systemInstruction']['parts'][0]['text'], 'di luar Sumatera Utara')
+                && str_contains($payload['systemInstruction']['parts'][0]['text'], 'ws:...')
                 && ! str_contains($payload['systemInstruction']['parts'][0]['text'], 'Destinasi dengan rating tertinggi')
-                && $payload['generationConfig']['temperature'] === 0.7;
+                && $payload['generationConfig']['temperature'] === 0.2;
         });
     }
 
@@ -112,7 +157,7 @@ class ChatbotTest extends TestCase
         Http::fake([
             'generativelanguage.googleapis.com/*' => Http::response([
                 'candidates' => [
-                    ['content' => ['parts' => [['text' => 'Keduanya cocok untuk liburan keluarga.']]]],
+                    ['content' => ['parts' => [['text' => '**Danau Toba** cocok untuk liburan keluarga.']]]],
                 ],
             ]),
         ]);
@@ -125,6 +170,10 @@ class ChatbotTest extends TestCase
         ])->assertOk()->json('reply');
 
         $this->assertSame($firstReply, $secondReply);
+        $this->assertStringContainsString(
+            '[**Danau Toba**]('.route('destination.detail', ['id' => 'ws-028']).')',
+            $firstReply,
+        );
         Http::assertSentCount(1);
 
         $this->travel(31)->minutes();
@@ -182,14 +231,15 @@ class ChatbotTest extends TestCase
         $this->assertStringNotContainsString('secret upstream detail', $response->getContent());
     }
 
-    public function test_chatbot_retries_rate_limited_requests_then_uses_local_search(): void
+    public function test_chatbot_uses_local_search_after_all_configured_models_fail(): void
     {
         config()->set('services.gemini.key', 'test-key');
 
         Http::fake([
             'generativelanguage.googleapis.com/*' => Http::sequence()
                 ->push(['error' => 'rate limited'], 429)
-                ->push(['error' => 'service unavailable'], 503),
+                ->push(['error' => 'service unavailable'], 503)
+                ->push(['error' => 'gateway timeout'], 504),
         ]);
 
         $response = $this->postJson('/chat', [
@@ -199,7 +249,85 @@ class ChatbotTest extends TestCase
         $response->assertOk()
             ->assertJsonStructure(['reply', 'destinations']);
         $this->assertStringContainsString('dataset lokal', $response->json('reply'));
+        Http::assertSentCount(3);
+    }
+
+    public function test_chatbot_falls_through_to_the_final_model_with_low_thinking_config(): void
+    {
+        config()->set('services.gemini.key', 'test-key');
+        $urls = [];
+        Http::fake(function (Request $request) use (&$urls) {
+            $urls[] = $request->url();
+
+            return match (count($urls)) {
+                1 => Http::response(['error' => 'rate limited'], 429),
+                2 => Http::response(['error' => 'service unavailable'], 503),
+                default => Http::response([
+                    'candidates' => [
+                        ['content' => ['parts' => [['text' => 'Danau Toba dan Berastagi memiliki daya tarik berbeda.']]]],
+                    ],
+                ]),
+            };
+        });
+
+        $response = $this->postJson('/chat', [
+            'message' => 'Lebih bagus mana Danau Toba atau Berastagi untuk keluarga?',
+        ])->assertOk();
+
+        $this->assertSame([
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
+        ], $urls);
+        Http::assertSent(fn (Request $request): bool => str_ends_with(
+            $request->url(),
+            '/models/gemini-3.8-flash:generateContent',
+        ) && $request->data()['generationConfig'] === [
+            'maxOutputTokens' => 900,
+            'temperature' => 0.2,
+            'thinkingConfig' => ['thinkingLevel' => 'LOW'],
+        ]);
+        $this->assertStringContainsString('Danau Toba', $response->json('reply'));
+        $this->assertStringContainsString('Berastagi', $response->json('reply'));
+    }
+
+    public function test_non_fallback_http_status_does_not_switch_models(): void
+    {
+        config()->set('services.gemini.key', 'test-key');
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response(['error' => 'invalid request'], 400),
+        ]);
+
+        $response = $this->postJson('/chat', [
+            'message' => 'Lebih bagus mana Danau Toba atau Berastagi untuk keluarga?',
+        ])->assertOk();
+
+        $this->assertStringContainsString('dataset lokal', $response->json('reply'));
+        Http::assertSentCount(1);
+    }
+
+    public function test_connection_failure_switches_to_the_next_gemini_model(): void
+    {
+        config()->set('services.gemini.key', 'test-key');
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::sequence()
+                ->pushFailedConnection('connection timed out')
+                ->push([
+                    'candidates' => [
+                        ['content' => ['parts' => [['text' => 'Keduanya cocok untuk liburan keluarga.']]]],
+                    ],
+                ]),
+        ]);
+
+        $this->postJson('/chat', [
+            'message' => 'Lebih bagus mana Danau Toba atau Berastagi untuk keluarga?',
+        ])->assertOk();
+
         Http::assertSentCount(2);
+        Http::assertSent(fn (Request $request): bool => str_ends_with(
+            $request->url(),
+            '/models/gemini-3.1-flash-lite:generateContent',
+        ));
     }
 
     public function test_structured_local_questions_do_not_call_gemini_and_return_map_destinations(): void
@@ -227,6 +355,10 @@ class ChatbotTest extends TestCase
             $this->assertIsNumeric($destination['longitude']);
             $this->assertGreaterThanOrEqual(-180, $destination['longitude']);
             $this->assertLessThanOrEqual(180, $destination['longitude']);
+            $this->assertStringContainsString(
+                '[**'.$destination['name'].'**]('.route('destination.detail', ['id' => $destination['id']]).')',
+                $response->json('reply'),
+            );
         }
 
         Http::assertNothingSent();
@@ -271,7 +403,7 @@ class ChatbotTest extends TestCase
         $promptedNames = [];
         Http::fake(function (Request $request) use (&$promptedNames) {
             $instruction = $request->data()['systemInstruction']['parts'][0]['text'];
-            preg_match_all('/^- (.+?) \(ID [^)]+\)\R  Nama alternatif:/mu', $instruction, $matches);
+            preg_match_all('/^- (.+?) \(ID [^)]+\)\R  URL Detail: [^\r\n]+\R  Nama alternatif:/mu', $instruction, $matches);
             $promptedNames = $matches[1] ?? [];
 
             return Http::response([
@@ -297,7 +429,7 @@ class ChatbotTest extends TestCase
             && str_contains($request->data()['systemInstruction']['parts'][0]['text'], 'Fasilitas:')
             && str_contains($request->data()['systemInstruction']['parts'][0]['text'], 'Aktivitas:')
             && str_contains($request->data()['systemInstruction']['parts'][0]['text'], 'Deskripsi:')
-            && $request->data()['generationConfig']['temperature'] === 0.7);
+            && $request->data()['generationConfig']['temperature'] === 0.2);
     }
 
     public function test_activity_filter_matches_ontology_activity_labels(): void
@@ -429,6 +561,10 @@ class ChatbotTest extends TestCase
             $destinationWithInstagram->instagram,
             $instagramResponse->json('reply'),
         );
+        $this->assertStringContainsString(
+            '[**'.$destinationWithInstagram->name.'**]('.route('destination.detail', ['id' => $destinationWithInstagram->id]).')',
+            $instagramResponse->json('reply'),
+        );
 
         $missingInstagramResponse = $this->postJson('/chat', [
             'message' => 'akun instagram '.$destinationWithoutInstagram->name,
@@ -481,12 +617,57 @@ class ChatbotTest extends TestCase
                 $this->assertTrue(collect($prices)->every(fn (?float $price): bool => $price !== null && $price > 0.0));
                 $this->assertSame($prices, collect($prices)->sortDesc()->values()->all());
             } else {
-                $this->assertSame(
-                    $prices,
-                    collect($prices)->sortBy(fn (?float $price): float => $price ?? PHP_FLOAT_MAX)->values()->all(),
-                );
+                $paidPrices = collect($prices)->filter(fn (?float $price): bool => $price !== null && $price > 0.0);
+                $this->assertSame($paidPrices->all(), $paidPrices->sort()->values()->all());
+                $firstFree = collect($prices)->search(0.0);
+                if ($firstFree !== false) {
+                    $this->assertGreaterThanOrEqual($paidPrices->count(), $firstFree);
+                }
             }
         }
+    }
+
+    public function test_local_comparison_fallback_summarizes_named_destinations_side_by_side(): void
+    {
+        config()->set('services.gemini.key', '');
+        $repository = app(DestinationRepository::class);
+        $danauToba = $repository->all()->firstWhere('name', 'Danau Toba');
+        $this->assertNotNull($danauToba);
+
+        $response = $this->postJson('/chat', [
+            'message' => 'Bandingkan Danau Toba dan Bukit Kubu Berastagi',
+        ])->assertOk();
+
+        $reply = $response->json('reply');
+        $this->assertStringContainsString('Wilayah', $reply);
+        $this->assertStringContainsString('Kategori', $reply);
+        $this->assertStringContainsString('Rating', $reply);
+        $this->assertStringContainsString('Harga tiket', $reply);
+        $this->assertStringContainsString('Jam buka', $reply);
+        $this->assertStringContainsString('Fasilitas utama', $reply);
+        $this->assertStringContainsString(
+            '[**Danau Toba**]('.route('destination.detail', ['id' => $danauToba->id]).')',
+            $reply,
+        );
+        $this->assertStringContainsString('Berastagi**](', $reply);
+        Http::assertNothingSent();
+    }
+
+    public function test_local_itinerary_fallback_creates_linked_morning_midday_and_evening_stops(): void
+    {
+        config()->set('services.gemini.key', '');
+
+        $response = $this->postJson('/chat', [
+            'message' => 'Buatkan itinerary 1 hari ke Danau Toba',
+        ])->assertOk();
+
+        $reply = $response->json('reply');
+        $this->assertStringContainsString('**Pagi:**', $reply);
+        $this->assertStringContainsString('**Siang:**', $reply);
+        $this->assertStringContainsString('**Sore:**', $reply);
+        $this->assertStringContainsString('[Lihat di Google Maps](', $reply);
+        $this->assertStringContainsString('/destinations/', $reply);
+        Http::assertNothingSent();
     }
 
     public function test_narrative_comparison_is_forwarded_to_gemini_with_ontology_context(): void
@@ -528,9 +709,84 @@ class ChatbotTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_statistics_questions_apply_region_and_category_filters(): void
+    {
+        config()->set('services.gemini.key', '');
+        $repository = app(DestinationRepository::class);
+        $expectedCount = $repository->all()
+            ->filter(fn ($destination): bool => str_contains(mb_strtolower($destination->location), 'karo')
+                && in_array('Alam', $destination->types, true))
+            ->count();
+
+        $response = $this->postJson('/chat', [
+            'message' => 'Ada berapa wisata alam di Kabupaten Karo?',
+        ])->assertOk();
+
+        $response->assertJsonStructure(['reply', 'destinations']);
+        $this->assertStringContainsString("**{$expectedCount} destinasi**", $response->json('reply'));
+        $this->assertStringContainsString('kategori Alam', $response->json('reply'));
+        $this->assertStringContainsString('[**', $response->json('reply'));
+        Http::assertNothingSent();
+    }
+
+    public function test_statistics_questions_apply_activity_and_free_filters(): void
+    {
+        config()->set('services.gemini.key', '');
+        $destinations = app(DestinationRepository::class)->all();
+        $campingCount = $destinations->filter(function ($destination): bool {
+            $attributes = mb_strtolower(implode(' ', [
+                ...$destination->activities,
+                ...$destination->facilities,
+                ...$destination->keywords,
+                $destination->shortDescription,
+                $destination->fullDescription,
+            ]));
+
+            return str_contains($attributes, 'berkemah')
+                || str_contains($attributes, 'camping')
+                || str_contains($attributes, 'kemah');
+        })->count();
+        $campingResponse = $this->postJson('/chat', [
+            'message' => 'Ada berapa destinasi untuk berkemah?',
+        ])->assertOk();
+        $this->assertStringContainsString("**{$campingCount} destinasi**", $campingResponse->json('reply'));
+
+        $freeCount = $destinations->filter(fn ($destination): bool => $destination->lowestPrice() === 0.0
+            || collect($destination->prices)->contains(
+                fn ($price): bool => in_array(mb_strtolower(trim((string) $price)), ['gratis', 'free', 'tanpa tiket'], true),
+            ))->count();
+        $freeResponse = $this->postJson('/chat', [
+            'message' => 'Ada berapa wisata gratis?',
+        ])->assertOk();
+        $this->assertStringContainsString("**{$freeCount} destinasi**", $freeResponse->json('reply'));
+        Http::assertNothingSent();
+    }
+
+    public function test_local_search_filters_destinations_open_24_hours(): void
+    {
+        config()->set('services.gemini.key', '');
+        $repository = app(DestinationRepository::class);
+
+        $response = $this->postJson('/chat', [
+            'message' => 'Tempat wisata yang buka nonstop 24 jam',
+        ])->assertOk();
+
+        $this->assertNotEmpty($response->json('destinations'));
+        $destinationsById = $repository->all()->keyBy('id');
+        foreach ($response->json('destinations') as $destination) {
+            $this->assertStringContainsString(
+                '24 jam',
+                mb_strtolower($destinationsById[$destination['id']]->openingHoursLabel()),
+            );
+        }
+        Http::assertNothingSent();
+    }
+
     public function test_destination_details_do_not_include_weather_information(): void
     {
         config()->set('services.gemini.key', 'test-key');
+        $danauToba = app(DestinationRepository::class)->all()->firstWhere('name', 'Danau Toba');
+        $this->assertNotNull($danauToba);
 
         $response = $this->postJson('/chat', ['message' => 'Info Danau Toba']);
 
@@ -539,6 +795,11 @@ class ChatbotTest extends TestCase
             ->assertJsonPath('destinations.0.name', 'Danau Toba');
 
         $this->assertStringNotContainsString('cuaca', mb_strtolower($response->json('reply')));
+        $this->assertStringContainsString(
+            '[**Danau Toba**]('.route('destination.detail', ['id' => $danauToba->id]).')',
+            $response->json('reply'),
+        );
+        $this->assertGreaterThanOrEqual(2, substr_count($response->json('reply'), '/destinations/'));
         Http::assertNothingSent();
     }
 
